@@ -3,9 +3,8 @@ from math import sqrt
 
 from typing import Callable
 
-from debug_table import debug_table_header, debug_table_row
+from debug_table import DebugTable
 from vector_functions import Vector, two_norm
-
 
 
 @np.errstate(over="raise", divide="raise", invalid="raise")
@@ -17,10 +16,9 @@ def gmres(
     rtol: float = 1e-8,
     atol: float = 1e-14,
     max_iterations: int = 20,
-    max_restarts: int = 200,
+    max_cycles: int = 200,
     raise_if_exceeded: bool = True,
-    debug_level: int = 0,
-    debug_indent: str = "",
+    parent_table: DebugTable = DebugTable(print_depth=0),
 ) -> tuple[Vector, int, int]:
     r"""Solve the large system `Ax = b` iteratively using the Generalized Minimum RESidual method.
 
@@ -46,28 +44,27 @@ def gmres(
         Relative and absolute tolerances. Guarantees that
         `two_norm(matvec(x)) < rtol * two_norm(b) + atol`.
     max_iterations : int
-        How many iterations to run for before restarting. Beware that internal storage size
+        How many iterations to run for before starting a new cycle. Beware that internal storage size
         is on order `max_iterations ** 2`.
-    max_restarts : int
-        How many times to restart before giving up.
+    max_cycles : int
+        How many cycles to try before giving up.
     raise_if_exceeded : bool
-        Whether to raise a `RuntimeError` if the maximum number of restarts is exceeded.
-    debug_level : int
-        Detail level of debug output. At `>= 1` info is printed every restart, and at
-        `>= 2` info is printed every iteration.
-    debug_indent : str
-        String to print before the table. Used by `inexact_newton` to print GMRES tables
-        inside the inexact Newton table.
+        Whether to raise a `RuntimeError` if the maximum number of cycles is exceeded.
+    parent_table : DebugTable
+        Table to nest the output debug table within. By default, prints nothing.
 
     Returns
     -------
     x : Vector
         Vector such that `two_norm(matvec(x)) < rtol * two_norm(b) + atol`.
-    restarts : int
-        How many times GMRES had to restart (at least 0).
+    cycles : int
+        How many cycles were used.
     total_iterations : int
-        How many total iterations were performed (at least 1).
+        How many total iterations were performed.
     """
+    cycle_table = parent_table.nest(">5", ("^13", "<13.8g"), ("^10", "<10"))
+    iteration_table = cycle_table.nest(">9", ("^13", "<13.8g"))
+
     if r_precond is None:
         r_precond = lambda x: x
 
@@ -88,17 +85,17 @@ def gmres(
     residual_norm = two_norm(residual)
     convergence_tolerance = rtol * residual_norm + atol
 
-    if debug_level >= 1:
-        debug_table_header(("GMRES restarts", "^16"), ("Residual norm", "^14"), ("Iterations", "^16"), indent=debug_indent)
-        debug_table_row(("", ">16"), (residual_norm, "<14.8g"), ("", ">16"), indent=debug_indent)
-
     if residual_norm < convergence_tolerance:
         return x, 0, 0
 
+    cycle_table.header("Cycle", "Residual norm", "Iterations")
+
     converged = False
     total_iterations = 0
-    restarts = 0  # So it can't be unbound
-    for restarts in range(max_restarts):
+    cycle = 0  # So it can't be unbound
+    for cycle in range(max_cycles):
+        iteration_table.header("Iteration", "Residual norm")
+
         # First vector of the orthonormal basis
         V[0] = residual / residual_norm
         rhs[0] = residual_norm
@@ -137,8 +134,7 @@ def gmres(
             rhs[j + 1] = -s * rhs[j]
             rhs[j] *= c
 
-            if debug_level >= 2:
-                debug_table_row(("", ">16"), (abs(rhs[j + 1]), "<14.8g"), (j + 1, ">16"), indent=debug_indent)
+            iteration_table.row(j + 1, abs(rhs[j + 1]))
 
             ### We now test for convergence. The newest component of rhs is equal
             ### to the least-squares residual of the Hessenberg problem.
@@ -165,8 +161,7 @@ def gmres(
 
         x += V[: j + 1].T @ rhs[: j + 1]  # $ x^{(j)} = x^{(0)} + V_jy $
 
-        if debug_level >= 1:
-            debug_table_row((restarts, ">16"), (abs(rhs[j + 1]), "<14.8g"), (j + 1, ">16"), indent=debug_indent)
+        cycle_table.row(cycle + 1, abs(rhs[j + 1]), j + 1)
 
         if converged:
             break
@@ -175,6 +170,6 @@ def gmres(
         residual_norm = two_norm(residual)
     else:
         if raise_if_exceeded:
-            raise RuntimeError(f"GMRES did not converge in {max_restarts} restarts.")
+            raise RuntimeError(f"GMRES did not converge in {max_cycles} cycles.")
 
-    return r_precond(x), restarts, total_iterations
+    return r_precond(x), cycle + 1, total_iterations

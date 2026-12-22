@@ -2,10 +2,9 @@ import numpy as np
 
 from typing import Callable
 
-from debug_table import debug_table_header, debug_table_row
+from debug_table import DebugTable
 from vector_functions import Vector, two_norm, linearize
 from gmres import gmres
-
 
 
 @np.errstate(over="raise", divide="raise", invalid="raise")
@@ -21,7 +20,7 @@ def inexact_newton(
     raise_if_exceeded: bool = True,
     gamma: float = 0.5,
     eta_max: float = 0.999,
-    debug_level: int = 0,
+    parent_table: DebugTable = DebugTable(print_depth=0),
 ) -> tuple[Vector, int, int]:
     """Find a root of `function` close to `x0` using the inexact Newton method.
 
@@ -53,23 +52,23 @@ def inexact_newton(
         is exceeded.
     gamma, eta_max : float
         Parameters for the Eisenstat-Walker control of the GMRES rtol.
-    debug_level : int
-        Detail level of debug output. At `>= 1` info is printed each iteration.
-        The value `debug_level - 1` is passed to the GMRES sub-solver.
+    parent_table : DebugTable
+        Table to nest the output debug table within. By default, prints nothing.
 
     Returns
     -------
     x : Vector
         Vector such that `two_norm(function(x)) < rtol * two_norm(function(x0)) + atol`.
     newton_iterations : int
-        Number of iterations that were performed (at least 1).
+        Number of iterations that were performed.
     total_gmres_iterations : int
-        Number of GMRES iterations that were performed in total (at least 1).
+        Number of GMRES iterations that were performed in total.
     """
     if not 0 < gamma <= 1:
         raise ValueError("gamma must be in (0, 1]")
     if not 0 < eta_max < 1:
         raise ValueError("eta_max must be in (0, 1)")
+    table = parent_table.nest(">9", ("^14", "<14.8g"), ("^10", "<10.5g"), "<6", "<10")
 
     # x will be edited in-place, and we shouldn't edit x0
     x = x0.copy()
@@ -81,11 +80,8 @@ def inexact_newton(
     eta = eta_max
 
     # Print debug table
-    if debug_level >= 1:
-        debug_table_header(("Newton iteration", "^18"), ("Residual norm", "^14"), ("GMRES rtol", "^14"), ("Restarts", "^8"), ("Iterations", "^10"))
-        debug_table_row((0, ">18"), (residual_norm, "<14.8g"), (eta, "<14.8g"), ("", ">8"), ("", ">10"))
-    # If debug_level >= 2, GMRES will print its own debug table, which should be indented for clarity
-    gmres_debug_indent = " ┃ ".join(" " * width for width in [18, 14, 14, 8, 10]) if debug_level >= 2 else ""
+    table.header("Iteration", "Residual norm", "GMRES rtol", "Cycles", "Iterations")
+    table.row(0, residual_norm, eta, "", "")
 
     i = 0  # So it can't be unbound
     total_gmres_iterations = 0
@@ -96,14 +92,13 @@ def inexact_newton(
         r_precond = precond_at(x) if precond_at is not None else None
 
         ### Newton step: solve J(x)s = -f(x) for s, where J(x) is the linearization (Jacobian) of f at x.
-        step, gmres_restarts, gmres_iterations = gmres(
+        step, gmres_cycles, gmres_iterations = gmres(
             linearization,
             -fx,
             r_precond=r_precond,
             rtol=eta,
             raise_if_exceeded=raise_if_exceeded,
-            debug_level=debug_level - 1,
-            debug_indent=gmres_debug_indent,
+            parent_table=table,
         )
         total_gmres_iterations += gmres_iterations
 
@@ -114,8 +109,7 @@ def inexact_newton(
 
         if residual_norm < convergence_tolerance:
             # Converged
-            if debug_level >= 1:
-                debug_table_row((i + 1, ">18"), (residual_norm, "<14.8g"), ("", "<14"), (gmres_restarts, ">8"), (gmres_iterations, ">10"))
+            table.row(i + 1, residual_norm, "", gmres_cycles, gmres_iterations)
             break
 
         ### Update eta, the rtol for the GMRES sub-solver
@@ -129,8 +123,7 @@ def inexact_newton(
         eta = max(eta, eta_min)  # Bound below so as not to decrease too suddenly
         eta = max(eta, 0.5 * convergence_tolerance / residual_norm)  # Bound below to not over-solve in the final stages
 
-        if debug_level >= 1:
-            debug_table_row((i + 1, ">18"), (residual_norm, "<14.8g"), (eta, "<14.8g"), (gmres_restarts, ">8"), (gmres_iterations, ">10"))
+        table.row(i + 1, residual_norm, eta, gmres_cycles, gmres_iterations)
     else:
         if raise_if_exceeded:
             raise RuntimeError(f"Newton's method did not converge in {max_iterations} iterations.")
